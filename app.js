@@ -12,18 +12,20 @@ const bufferInput = document.getElementById("buffer-input");
 const rttInput = document.getElementById("rtt-input");
 const resetBtn = document.getElementById("reset-btn");
 const bwInput = document.getElementById("bw-input");
+const scaleNoteEl = document.getElementById("scale-note");
+const fitBtn = document.getElementById("fit-btn");
 
 const PACKET_COLORS = {
     ACK: "#6bcb77",
     DATA: "#4d96ff",
 };
 
-const ROW_HEIGHT = 40;
+const DEFAULT_ROW_HEIGHT = 40;
 const PADDING_TOP = 30;
 const ARROW_HEAD = 8;
 const MSS = 1024;           // Maximum Segment Size in bytes
 const SEND_BUFFER = 3072;   // Send buffer size in bytes
-const MS_PER_ROW = 10;      // each row on the timeline = 10ms
+const TARGET_ARROW_ROWS = 3; // one-way delay always spans this many rows
 const DEFAULT_RTT = 60;     // default RTT in ms
 const DEFAULT_BW = 1;       // default bandwidth in Mbps
 
@@ -40,18 +42,41 @@ const state = {
     bandwidth: DEFAULT_BW, // bandwidth in Mbps
     triggerRow: null,  // row at which the next DATA should dispatch
     currentTimeRow: 0, // furthest row reached by any packet (current simulation time)
+    userScrolling: false, // true when user has manually scrolled
+    rowHeight: DEFAULT_ROW_HEIGHT,
+    autoFit: false,
 };
 
 // --- Timing helpers ---
 
+function msPerRow() {
+    // Scale so one-way delay spans exactly TARGET_ARROW_ROWS
+    return Math.max(0.001, (state.rtt / 2) / TARGET_ARROW_ROWS);
+}
+
 function oneWayRows() {
-    return state.rtt / 2 / MS_PER_ROW;
+    return state.rtt / 2 / msPerRow();
 }
 
 function serializationRows() {
     // Time to put one MSS on the wire: MSS*8 bits / (bandwidth in bits/sec) → ms → rows
     const ms = (MSS * 8) / (state.bandwidth * 1e6) * 1000;
-    return ms / MS_PER_ROW;
+    return ms / msPerRow();
+}
+
+function formatTime(ms) {
+    let str;
+    if (ms >= 100) str = ms.toFixed(0);
+    else if (ms >= 1) str = ms.toFixed(1);
+    else if (ms >= 0.01) str = ms.toFixed(2);
+    else str = ms.toFixed(3);
+    // Strip trailing zeros after decimal point
+    if (str.includes(".")) str = str.replace(/\.?0+$/, "");
+    return str + "ms";
+}
+
+function updateScaleNote() {
+    scaleNoteEl.textContent = "Scale: 1 row = " + formatTime(msPerRow());
 }
 
 // --- Canvas helpers ---
@@ -63,15 +88,27 @@ function resizeCanvas() {
 }
 
 function getRowY(row) {
-    return PADDING_TOP + row * ROW_HEIGHT - state.scrollOffset;
+    return PADDING_TOP + row * state.rowHeight - state.scrollOffset;
 }
 
 function ensureRowVisible(row) {
-    const y = PADDING_TOP + row * ROW_HEIGHT;
+    if (state.userScrolling) return; // user is manually scrolling, don't auto-scroll
+    const y = PADDING_TOP + row * state.rowHeight;
     const maxVisible = canvas.height - PADDING_TOP;
     if (y > maxVisible) {
         state.scrollOffset = y - maxVisible;
     }
+}
+
+function maxContentRow() {
+    let maxRow = 0;
+    for (const h of state.history) {
+        maxRow = Math.max(maxRow, h.endRow);
+    }
+    for (const p of state.packets) {
+        maxRow = Math.max(maxRow, p.endRow);
+    }
+    return maxRow;
 }
 
 function drawDiagonalArrow(x1, y1, x2, y2, color, label) {
@@ -156,21 +193,21 @@ function drawTimeTicks() {
     ctx.fillStyle = "#555";
     ctx.strokeStyle = "#2a2a4a";
     ctx.font = "9px monospace";
-    ctx.textAlign = "right";
-    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "bottom";
     ctx.setLineDash([2, 4]);
     ctx.lineWidth = 1;
 
     // Draw a tick every 5 rows
     const tickInterval = 5;
-    const firstRow = Math.ceil(state.scrollOffset / ROW_HEIGHT);
-    const lastRow = firstRow + Math.ceil(canvas.height / ROW_HEIGHT) + 1;
+    const firstRow = Math.ceil(state.scrollOffset / state.rowHeight);
+    const lastRow = firstRow + Math.ceil(canvas.height / state.rowHeight) + 1;
 
     for (let row = 0; row <= lastRow; row += tickInterval) {
         if (row < firstRow - 1) continue;
         const y = getRowY(row);
         if (y < PADDING_TOP || y > canvas.height) continue;
-        const timeMs = row * MS_PER_ROW;
+        const timeMs = row * msPerRow();
 
         // Dashed horizontal guide line
         ctx.beginPath();
@@ -178,8 +215,8 @@ function drawTimeTicks() {
         ctx.lineTo(canvas.width, y);
         ctx.stroke();
 
-        // Time label on left edge
-        ctx.fillText(timeMs + "ms", 16, y);
+        // Time label just above the tick line, to the right of the left lifeline
+        ctx.fillText(formatTime(timeMs), 24, y - 2);
     }
 
     ctx.restore();
@@ -202,18 +239,28 @@ function drawCurrentTime() {
     ctx.stroke();
 
     // Time label on the right edge
-    const timeMs = (state.currentTimeRow * MS_PER_ROW).toFixed(1);
+    const timeMs = state.currentTimeRow * msPerRow();
     ctx.setLineDash([]);
     ctx.fillStyle = "#ff6b6b";
     ctx.font = "bold 10px monospace";
     ctx.textAlign = "right";
     ctx.textBaseline = "bottom";
-    ctx.fillText("t=" + timeMs + "ms", canvas.width - 4, y - 3);
+    ctx.fillText("t=" + formatTime(timeMs), canvas.width - 4, y - 3);
 
     ctx.restore();
 }
 
 function redraw() {
+    // In auto-fit mode, scale rows to fit all content in the canvas
+    if (state.autoFit) {
+        const maxRow = maxContentRow();
+        if (maxRow > 0) {
+            const available = canvas.height - 2 * PADDING_TOP;
+            state.rowHeight = Math.min(DEFAULT_ROW_HEIGHT, available / maxRow);
+        }
+        state.scrollOffset = 0;
+    }
+
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     drawTimeTicks();
     drawVerticalLifelines();
@@ -569,6 +616,7 @@ rttInput.addEventListener("change", () => {
     const val = parseInt(rttInput.value, 10);
     if (val > 0) {
         state.rtt = val;
+        updateScaleNote();
     }
 });
 bwInput.addEventListener("change", () => {
@@ -594,6 +642,11 @@ function handleReset() {
     state.nextSeq = 1;
     state.triggerRow = null;
     state.currentTimeRow = 0;
+    state.userScrolling = false;
+    state.rowHeight = DEFAULT_ROW_HEIGHT;
+    state.autoFit = false;
+    fitBtn.textContent = "Fit";
+    fitBtn.title = "Scale the diagram to fit the entire simulation in the window";
 
     // Clear UI
     clientLog.innerHTML = "";
@@ -604,7 +657,48 @@ function handleReset() {
 
 resetBtn.addEventListener("click", handleReset);
 
+fitBtn.addEventListener("click", () => {
+    state.autoFit = !state.autoFit;
+    if (state.autoFit) {
+        state.userScrolling = true; // prevent auto-scroll from fighting
+        fitBtn.textContent = "1:1";
+        fitBtn.title = "Return to normal scale (1:1)";
+    } else {
+        state.rowHeight = DEFAULT_ROW_HEIGHT;
+        state.userScrolling = false;
+        fitBtn.textContent = "Fit";
+        fitBtn.title = "Scale the diagram to fit the entire simulation in the window";
+    }
+    redraw();
+    // Redraw active packets if animation is not running
+    if (!state.animationId) {
+        for (const p of state.packets) {
+            if (!p.done) drawPacketArrow(p);
+        }
+    }
+});
+
+canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    state.userScrolling = true;
+    state.scrollOffset += e.deltaY;
+
+    // Clamp: 0 at the top, furthest content row at the bottom
+    const maxScroll = Math.max(0, PADDING_TOP + maxContentRow() * state.rowHeight - canvas.height + PADDING_TOP);
+    state.scrollOffset = Math.max(0, Math.min(state.scrollOffset, maxScroll));
+
+    redraw();
+    // Redraw active packets too (if animation is running, animate() handles it;
+    // if not, we need to draw them here)
+    if (!state.animationId) {
+        for (const p of state.packets) {
+            if (!p.done) drawPacketArrow(p);
+        }
+    }
+}, { passive: false });
+
 // --- Init ---
 
 new ResizeObserver(resizeCanvas).observe(canvas);
 resizeCanvas();
+updateScaleNote();

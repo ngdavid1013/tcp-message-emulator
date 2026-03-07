@@ -136,7 +136,13 @@ header h1 {
     cursor: not-allowed;
 }
 
-#reset-btn {
+.btn-row {
+    display: flex;
+    gap: 6px;
+}
+
+#reset-btn, #fit-btn {
+    flex: 1;
     padding: 8px 0;
     border: 1px solid #3a3a5c;
     border-radius: 6px;
@@ -147,7 +153,7 @@ header h1 {
     cursor: pointer;
 }
 
-#reset-btn:hover {
+#reset-btn:hover, #fit-btn:hover {
     background-color: #1a1a3e;
     border-color: #6c63ff;
 }
