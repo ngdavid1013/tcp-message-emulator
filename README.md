@@ -24,6 +24,10 @@ Large payloads are automatically split into MSS-sized segments (1024 bytes). The
 - **Fit / 1:1** — Toggle between fitting the entire simulation in the window and the default scale
 - **Mouse wheel** — Scroll the diagram to review earlier parts of the simulation
 
+## Live Demo
+
+Access the emulator at: https://bookish-adventure-7p5k8kw.pages.github.io/
+
 ## Running Locally
 
 Open `index.html` in any modern browser. No build step or dependencies required.
