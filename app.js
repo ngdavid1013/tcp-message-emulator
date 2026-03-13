@@ -45,6 +45,7 @@ const state = {
     userScrolling: false, // true when user has manually scrolled
     rowHeight: DEFAULT_ROW_HEIGHT,
     autoFit: false,
+    paused: false,
 };
 
 // --- Timing helpers ---
@@ -58,9 +59,10 @@ function oneWayRows() {
     return state.rtt / 2 / msPerRow();
 }
 
-function serializationRows() {
-    // Time to put one MSS on the wire: MSS*8 bits / (bandwidth in bits/sec) → ms → rows
-    const ms = (MSS * 8) / (state.bandwidth * 1e6) * 1000;
+function serializationRows(bytes) {
+    // Time to put bytes on the wire: bytes*8 bits / (bandwidth in bits/sec) → ms → rows
+    const size = bytes || MSS;
+    const ms = (size * 8) / (state.bandwidth * 1e6) * 1000;
     return ms / msPerRow();
 }
 
@@ -279,6 +281,11 @@ function redraw() {
         const x2 = h.direction === "right" ? rightX : leftX;
         drawDiagonalArrow(x1, y1, x2, y2, h.color, h.label);
     }
+
+    // Draw in-flight packets so they remain visible when paused
+    for (const p of state.packets) {
+        if (!p.done) drawPacketArrow(p);
+    }
 }
 
 // --- Packet system ---
@@ -382,14 +389,11 @@ function updatePacket(packet) {
 // --- Animation loop ---
 
 function animate() {
-    redraw();
-
     for (const p of state.packets) {
-        if (!p.done) {
-            updatePacket(p);
-            drawPacketArrow(p);
-        }
+        if (!p.done) updatePacket(p);
     }
+
+    redraw();
 
     // Update current simulation time from the furthest packet arrowhead
     for (const p of state.packets) {
@@ -421,6 +425,13 @@ function animate() {
         state.animationId = requestAnimationFrame(animate);
     } else {
         state.animationId = null;
+        // If no queued segments remain, the simulation is done
+        const hasQueued = state.sendBuffer.some((e) => e.status === "queued" || e.status === "in-flight");
+        if (!hasQueued) {
+            state.paused = false;
+            sendBtn.textContent = "Start";
+            sendBtn.title = "Start the simulation";
+        }
     }
 }
 
@@ -507,9 +518,24 @@ function flushBuffer() {
     if (state.triggerRow !== null) return; // waiting for animation to reach trigger
 
     const usedBytes = inFlightBytes();
+    const available = state.bufferSize - usedBytes;
     const next = state.sendBuffer.find((e) => e.status === "queued");
-    if (!next) return;
-    if (usedBytes + next.size > state.bufferSize) return;
+    if (!next || available <= 0) return;
+
+    // If the next segment doesn't fully fit, split it so we fill the buffer
+    if (next.size > available) {
+        const remainEntry = {
+            id: state.nextSeq++,
+            byteStart: next.byteStart + available,
+            byteEnd: next.byteEnd,
+            size: next.size - available,
+            status: "queued",
+        };
+        next.byteEnd = next.byteStart + available - 1;
+        next.size = available;
+        const idx = state.sendBuffer.indexOf(next);
+        state.sendBuffer.splice(idx + 1, 0, remainEntry);
+    }
 
     next.status = "in-flight";
     renderBuffer();
@@ -519,7 +545,7 @@ function flushBuffer() {
     // next DATA fires when any packet's arrowhead reaches its start row
     const afterBytes = inFlightBytes();
     const nextQueued = state.sendBuffer.find((e) => e.status === "queued");
-    if (nextQueued && afterBytes + nextQueued.size <= state.bufferSize) {
+    if (nextQueued && afterBytes < state.bufferSize) {
         state.triggerRow = state.nextSendRow;
     }
 }
@@ -527,9 +553,9 @@ function flushBuffer() {
 async function sendData(entry) {
     const label = entry.size + "B [" + segmentLabel(entry) + "]";
 
-    // Allocate a starting row for this DATA; each DATA starts 1 row after the previous
+    // Allocate a starting row for this DATA; gap = serialization delay for this segment
     const dataStartRow = state.nextSendRow;
-    state.nextSendRow += serializationRows();
+    state.nextSendRow += serializationRows(entry.size);
 
     addLog(
         clientLog,
@@ -583,7 +609,7 @@ async function receiveAck(entry, ackStartRow) {
 
 // --- Event handlers ---
 
-function handleSend() {
+function handleStart() {
     const totalSize = parseInt(sizeInput.value, 10);
     if (!totalSize || totalSize <= 0) return;
 
@@ -596,13 +622,43 @@ function handleSend() {
         "status"
     );
 
+    sendBtn.textContent = "Pause";
+    sendBtn.title = "Pause the simulation";
+
     enqueueSegments(totalSize);
     sizeInput.focus();
 }
 
-sendBtn.addEventListener("click", handleSend);
+function handlePause() {
+    state.paused = true;
+    if (state.animationId) {
+        cancelAnimationFrame(state.animationId);
+        state.animationId = null;
+    }
+    sendBtn.textContent = "Resume";
+    sendBtn.title = "Resume the simulation";
+    addLog(clientLog, "Simulation paused", "status");
+}
+
+function handleResume() {
+    state.paused = false;
+    sendBtn.textContent = "Pause";
+    sendBtn.title = "Pause the simulation";
+    addLog(clientLog, "Simulation resumed", "status");
+    ensureAnimating();
+}
+
+sendBtn.addEventListener("click", () => {
+    if (state.paused) {
+        handleResume();
+    } else if (sendBtn.textContent === "Pause") {
+        handlePause();
+    } else {
+        handleStart();
+    }
+});
 sizeInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") handleSend();
+    if (e.key === "Enter" && sendBtn.textContent === "Start") handleStart();
 });
 bufferInput.addEventListener("change", () => {
     const val = parseInt(bufferInput.value, 10);
@@ -645,6 +701,9 @@ function handleReset() {
     state.userScrolling = false;
     state.rowHeight = DEFAULT_ROW_HEIGHT;
     state.autoFit = false;
+    state.paused = false;
+    sendBtn.textContent = "Start";
+    sendBtn.title = "Start the simulation";
     fitBtn.textContent = "Fit";
     fitBtn.title = "Scale the diagram to fit the entire simulation in the window";
 
@@ -670,12 +729,6 @@ fitBtn.addEventListener("click", () => {
         fitBtn.title = "Scale the diagram to fit the entire simulation in the window";
     }
     redraw();
-    // Redraw active packets if animation is not running
-    if (!state.animationId) {
-        for (const p of state.packets) {
-            if (!p.done) drawPacketArrow(p);
-        }
-    }
 });
 
 canvas.addEventListener("wheel", (e) => {
@@ -688,13 +741,6 @@ canvas.addEventListener("wheel", (e) => {
     state.scrollOffset = Math.max(0, Math.min(state.scrollOffset, maxScroll));
 
     redraw();
-    // Redraw active packets too (if animation is running, animate() handles it;
-    // if not, we need to draw them here)
-    if (!state.animationId) {
-        for (const p of state.packets) {
-            if (!p.done) drawPacketArrow(p);
-        }
-    }
 }, { passive: false });
 
 // --- Init ---
