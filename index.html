@@ -30,6 +30,10 @@
                     <input type="number" id="bw-input" class="param-input" value="1" min="0.01" step="any" title="Link bandwidth — determines the serialization delay between consecutive packets">
                     <span class="param-label">Mbps</span>
                 </div>
+                <div class="param-row">
+                    <input type="checkbox" id="idle-start-input">
+                    <label class="param-label" for="idle-start-input">Start from idle</label>
+                </div>
                 <label class="param-label scale-note" id="scale-note">Scale: 1 row = 10ms</label>
                 <input type="number" id="size-input" placeholder="Data size (bytes)" min="1" value="6000" title="Total data size in bytes to send (split into MSS-sized segments)">
                 <button id="send-btn" title="Start the simulation">Start</button>

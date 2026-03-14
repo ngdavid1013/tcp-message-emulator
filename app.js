@@ -14,6 +14,7 @@ const resetBtn = document.getElementById("reset-btn");
 const bwInput = document.getElementById("bw-input");
 const scaleNoteEl = document.getElementById("scale-note");
 const fitBtn = document.getElementById("fit-btn");
+const idleStartInput = document.getElementById("idle-start-input");
 
 const PACKET_COLORS = {
     ACK: "#6bcb77",
@@ -28,6 +29,7 @@ const SEND_BUFFER = 3072;   // Send buffer size in bytes
 const TARGET_ARROW_ROWS = 3; // one-way delay always spans this many rows
 const DEFAULT_RTT = 60;     // default RTT in ms
 const DEFAULT_BW = 1;       // default bandwidth in Mbps
+const INITIAL_CWND = 2;     // initial congestion window in segments
 
 const state = {
     packets: [],
@@ -46,6 +48,8 @@ const state = {
     rowHeight: DEFAULT_ROW_HEIGHT,
     autoFit: false,
     paused: false,
+    cwnd: INITIAL_CWND,
+    idleStart: false,
 };
 
 // --- Timing helpers ---
@@ -476,7 +480,8 @@ function inFlightBytes() {
 }
 
 function renderBuffer() {
-    bufferCountEl.textContent = inFlightBytes() + "/" + state.bufferSize + "B";
+    bufferCountEl.textContent = inFlightBytes() + "/" + state.bufferSize + "B" +
+        (state.idleStart ? " cwnd=" + state.cwnd : "");
 
     bufferEntriesEl.innerHTML = "";
     for (const entry of state.sendBuffer) {
@@ -522,6 +527,17 @@ function flushBuffer() {
     const next = state.sendBuffer.find((e) => e.status === "queued");
     if (!next || available <= 0) return;
 
+    if (state.idleStart) {
+        const inFlightCount = state.sendBuffer.filter(e => e.status === "in-flight").length;
+        if (inFlightCount >= state.cwnd) return;
+    }
+
+    // Defer if the next send slot is in the future (simulation time hasn't reached it)
+    if (state.nextSendRow > state.currentTimeRow + 0.01) {
+        state.triggerRow = state.nextSendRow;
+        return;
+    }
+
     // If the next segment doesn't fully fit, split it so we fill the buffer
     if (next.size > available) {
         const remainEntry = {
@@ -545,7 +561,9 @@ function flushBuffer() {
     // next DATA fires when any packet's arrowhead reaches its start row
     const afterBytes = inFlightBytes();
     const nextQueued = state.sendBuffer.find((e) => e.status === "queued");
-    if (nextQueued && afterBytes < state.bufferSize) {
+    const cwndAllows = !state.idleStart ||
+        state.sendBuffer.filter(e => e.status === "in-flight").length < state.cwnd;
+    if (nextQueued && afterBytes < state.bufferSize && cwndAllows) {
         state.triggerRow = state.nextSendRow;
     }
 }
@@ -595,6 +613,7 @@ async function receiveAck(entry, ackStartRow) {
 
     // Mark acked
     entry.status = "acked";
+    if (state.idleStart) state.cwnd++;
     renderBuffer();
 
     // An ACK frees a window slot — try to send more immediately
@@ -681,6 +700,10 @@ bwInput.addEventListener("change", () => {
         state.bandwidth = val;
     }
 });
+idleStartInput.addEventListener("change", () => {
+    state.idleStart = idleStartInput.checked;
+    renderBuffer();
+});
 
 function handleReset() {
     // Cancel any pending animation
@@ -702,6 +725,7 @@ function handleReset() {
     state.rowHeight = DEFAULT_ROW_HEIGHT;
     state.autoFit = false;
     state.paused = false;
+    state.cwnd = INITIAL_CWND;
     sendBtn.textContent = "Start";
     sendBtn.title = "Start the simulation";
     fitBtn.textContent = "Fit";
