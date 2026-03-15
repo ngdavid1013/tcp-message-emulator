@@ -26,7 +26,7 @@ Large payloads are automatically split into MSS-sized segments (1024 bytes). The
 
 ## Live Demo
 
-Access the emulator at: https://bookish-adventure-7p5k8kw.pages.github.io/
+Access the emulator at: https://solacedev.github.io/tcp-message-emulator/
 
 ## Running Locally
 
