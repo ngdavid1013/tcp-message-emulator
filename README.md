@@ -26,7 +26,7 @@ Large payloads are automatically split into MSS-sized segments (1024 bytes). The
 
 ## Live Demo
 
-Access the emulator at: https://ngdavid1013.github.io/tcp-message-emulator/
+Access the emulator at: https://solacedev.github.io/tcp-message-emulator/
 
 ## Running Locally
 
