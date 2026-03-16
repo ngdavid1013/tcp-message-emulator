@@ -525,7 +525,7 @@ function flushBuffer() {
     const usedBytes = inFlightBytes();
     const available = state.bufferSize - usedBytes;
     const next = state.sendBuffer.find((e) => e.status === "queued");
-    if (!next || available <= 0) return;
+    if (!next || available < next.size) return;
 
     if (state.idleStart) {
         const inFlightCount = state.sendBuffer.filter(e => e.status === "in-flight").length;
@@ -538,21 +538,6 @@ function flushBuffer() {
         return;
     }
 
-    // If the next segment doesn't fully fit, split it so we fill the buffer
-    if (next.size > available) {
-        const remainEntry = {
-            id: state.nextSeq++,
-            byteStart: next.byteStart + available,
-            byteEnd: next.byteEnd,
-            size: next.size - available,
-            status: "queued",
-        };
-        next.byteEnd = next.byteStart + available - 1;
-        next.size = available;
-        const idx = state.sendBuffer.indexOf(next);
-        state.sendBuffer.splice(idx + 1, 0, remainEntry);
-    }
-
     next.status = "in-flight";
     renderBuffer();
     sendData(next);
@@ -563,7 +548,7 @@ function flushBuffer() {
     const nextQueued = state.sendBuffer.find((e) => e.status === "queued");
     const cwndAllows = !state.idleStart ||
         state.sendBuffer.filter(e => e.status === "in-flight").length < state.cwnd;
-    if (nextQueued && afterBytes < state.bufferSize && cwndAllows) {
+    if (nextQueued && (state.bufferSize - afterBytes) >= nextQueued.size && cwndAllows) {
         state.triggerRow = state.nextSendRow;
     }
 }
